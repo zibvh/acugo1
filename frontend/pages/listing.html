@@ -180,6 +180,11 @@
 
   let listingData = null;
 
+  function windowLabel(w) {
+    const labels = { '6h': '6 hours', '12h': '12 hours', '1d': '1 day', '3d': '3 days', '7d': '7 days' };
+    return labels[w] || w;
+  }
+
   function openModal(id) {
     document.getElementById(id).classList.add('open');
   }
