@@ -464,7 +464,7 @@
         <div class="order-actions">
           <div style="font-size:18px;font-weight:700;">${formatCurrency(o.amount)}</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <a href="listing.html?id=${o.listing_id}" class="btn btn-ghost btn-sm">View listing</a>
+            <a href="listing.html?id=${o.listing_id?._id || o.listing_id}" class="btn btn-ghost btn-sm">View listing</a>
             ${o.status === 'pending' ? `<button class="btn btn-danger btn-sm" onclick="cancelOrder('${o.id}')">Cancel</button>` : ''}
             ${(o.status === 'confirmed' || (o.status === 'completing' && !o.buyer_marked_complete))
               ? `<button class="btn btn-primary btn-sm" onclick="markComplete('${o.id}')">✓ Mark ${o.fulfillment === 'delivery' ? 'as received' : 'Complete'}</button>` : ''}
