@@ -1,11 +1,28 @@
+const mongoose = require('mongoose');
 const express = require('express');
 const router  = express.Router();
-const { User, Listing, Conversation, Message, Order, ConversationReport, Broadcast, Hostel } = require('../db/database');
+const { User, Listing, Conversation, Message, Order, ConversationReport, UserReport, Broadcast, Hostel, AdminAction, UserActivity } = require('../db/database');
 const { adminMiddleware } = require('../middleware/auth');
 const { notifyUser } = require('../db/push');
+const { sendSellerDecisionEmail } = require('../utils/email');
 
 // All admin routes require admin role
 router.use(adminMiddleware);
+
+async function logAdminAction(req, action, target = null, reason = '', metadata = {}) {
+  const admin = await User.findById(req.user.id).select('full_name email').lean();
+  return AdminAction.create({
+    admin_id: req.user.id,
+    admin_name: admin?.full_name || admin?.email || 'Admin',
+    action,
+    target_user_id: target?._id || null,
+    target_user_name: target?.full_name || '',
+    target_user_email: target?.email || '',
+    reason: reason || '',
+    metadata,
+  });
+}
+
 
 // ── STATS ────────────────────────────────────────────────────────────────────
 // GET /api/admin/stats
@@ -35,6 +52,80 @@ router.get('/stats', async (req, res) => {
       totalConversations, totalMessages,
       totalOrders, suspendedUsers, warnedUsers, pendingReports,
     });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── SELLER APPROVALS ─────────────────────────────────────────────────────────
+router.get('/seller-applications', async (req, res) => {
+  try {
+    const { status = 'pending', page = 1, limit = 20 } = req.query;
+    const filter = { role: 'seller' };
+    if (status !== 'all') filter.seller_approval_status = status;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const [total, sellers] = await Promise.all([
+      User.countDocuments(filter),
+      User.find(filter).select('-password_hash -push_subscriptions -used_payment_refs').sort({ seller_approval_requested_at: -1, created_at: -1 }).skip(skip).limit(parseInt(limit)).lean(),
+    ]);
+    res.json({ sellers: sellers.map(u => ({ ...u, id: u._id })), total, page: parseInt(page), pages: Math.ceil(total / parseInt(limit)) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+router.post('/seller-applications/:id/approve', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid seller ID' });
+    const seller = await User.findOne({ _id: req.params.id, role: 'seller' });
+    if (!seller) return res.status(404).json({ error: 'Seller not found' });
+    if (!seller.registration_complete) return res.status(400).json({ error: 'Seller has not completed registration' });
+    if (seller.seller_approval_status === 'approved') return res.status(409).json({ error: 'Seller is already approved' });
+
+    seller.seller_approval_status = 'approved';
+    seller.seller_approval_reason = '';
+    seller.seller_approval_reviewed_at = new Date();
+    seller.seller_approval_reviewed_by = req.user.id;
+    await seller.save();
+
+    await logAdminAction(req, 'seller_approved', seller, '', { application_id: String(seller._id) });
+    await notifyUser(String(seller._id), { title: '✅ Seller account approved', body: 'Your Bixcart seller account has been approved. You can now sign in and start selling.', type: 'seller_approval', url: '/pages/seller-dashboard.html' }).catch(() => {});
+    sendSellerDecisionEmail(seller.email, { sellerName: seller.full_name, approved: true }).catch(err => console.error('[email] seller approval email failed:', err.message));
+
+    res.json({ success: true, user: { ...seller.toObject(), id: seller._id } });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+router.post('/seller-applications/:id/reject', async (req, res) => {
+  try {
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) return res.status(400).json({ error: 'Rejection reason is required' });
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid seller ID' });
+    const seller = await User.findOne({ _id: req.params.id, role: 'seller' });
+    if (!seller) return res.status(404).json({ error: 'Seller not found' });
+    if (seller.seller_approval_status === 'approved') return res.status(409).json({ error: 'Approved sellers cannot be rejected from this workflow' });
+
+    seller.seller_approval_status = 'rejected';
+    seller.seller_approval_reason = reason;
+    seller.seller_approval_reviewed_at = new Date();
+    seller.seller_approval_reviewed_by = req.user.id;
+    await seller.save();
+
+    await logAdminAction(req, 'seller_rejected', seller, reason, { application_id: String(seller._id) });
+    await notifyUser(String(seller._id), { title: 'Seller application rejected', body: `Your seller application was rejected. Reason: ${reason}`, type: 'seller_approval', url: '/pages/auth.html' }).catch(() => {});
+    sendSellerDecisionEmail(seller.email, { sellerName: seller.full_name, approved: false, reason }).catch(err => console.error('[email] seller rejection email failed:', err.message));
+
+    res.json({ success: true, user: { ...seller.toObject(), id: seller._id } });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── ADMIN ACTIONS ────────────────────────────────────────────────────────────
+router.get('/actions', async (req, res) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page || 1));
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit || 50)));
+    const skip = (page - 1) * limit;
+    const [total, actions] = await Promise.all([
+      AdminAction.countDocuments(),
+      AdminAction.find().sort({ created_at: -1 }).skip(skip).limit(limit).lean(),
+    ]);
+    res.json({ actions: actions.map(a => ({ ...a, id: a._id })), total, page, pages: Math.ceil(total / limit) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -81,19 +172,25 @@ router.get('/users/:id', async (req, res) => {
       .select('-password_hash -push_subscriptions -used_payment_refs').lean();
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    const [listings, orders, convCount] = await Promise.all([
-      Listing.find({ seller_id: user._id, status: { $ne: 'deleted' } })
-        .sort({ created_at: -1 }).limit(10).lean(),
-      Order.find({ $or: [{ buyer_id: user._id }, { seller_id: user._id }] })
-        .sort({ created_at: -1 }).limit(10).lean(),
+    const [listings, orders, convCount, adminActions, userActivities, ratingsGiven, ratingsReceived] = await Promise.all([
+      Listing.find({ seller_id: user._id, status: { $ne: 'deleted' } }).sort({ created_at: -1 }).limit(10).lean(),
+      Order.find({ $or: [{ buyer_id: user._id }, { seller_id: user._id }] }).sort({ created_at: -1 }).limit(10).lean(),
       Conversation.countDocuments({ $or: [{ buyer_id: user._id }, { seller_id: user._id }] }),
+      AdminAction.find({ target_user_id: user._id }).sort({ created_at: -1 }).limit(100).lean(),
+      UserActivity.find({ user_id: user._id }).sort({ created_at: -1 }).limit(200).lean(),
+      Order.find({ buyer_id: user._id, seller_rating: { $ne: null } }).select('seller_id seller_rating seller_review seller_rated_at listing_id').sort({ seller_rated_at: -1 }).limit(50).lean(),
+      Order.find({ seller_id: user._id, buyer_rating: { $ne: null } }).select('buyer_id buyer_rating buyer_review buyer_rated_at listing_id').sort({ buyer_rated_at: -1 }).limit(50).lean(),
     ]);
 
     res.json({
       ...user, id: user._id,
       listings: listings.map(l => ({ ...l, id: l._id })),
-      orders:   orders.map(o => ({ ...o, id: o._id })),
+      orders: orders.map(o => ({ ...o, id: o._id })),
       conv_count: convCount,
+      admin_actions: adminActions.map(a => ({ ...a, id: a._id })),
+      user_activities: userActivities.map(a => ({ ...a, id: a._id })),
+      ratings_given: ratingsGiven,
+      ratings_received: ratingsReceived,
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -109,6 +206,7 @@ router.post('/users/:id/warn', async (req, res) => {
       { new: true }
     ).select('-password_hash -push_subscriptions').lean();
     if (!user) return res.status(404).json({ error: 'User not found' });
+    await logAdminAction(req, 'user_warned', user, reason);
     res.json({ ...user, id: user._id });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -124,6 +222,7 @@ router.post('/users/:id/suspend', async (req, res) => {
       { new: true }
     ).select('-password_hash -push_subscriptions').lean();
     if (!user) return res.status(404).json({ error: 'User not found' });
+    await logAdminAction(req, 'user_suspended', user, reason);
     res.json({ ...user, id: user._id });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -137,6 +236,7 @@ router.post('/users/:id/unsuspend', async (req, res) => {
       { new: true }
     ).select('-password_hash -push_subscriptions').lean();
     if (!user) return res.status(404).json({ error: 'User not found' });
+    await logAdminAction(req, 'user_unsuspended', user);
     res.json({ ...user, id: user._id });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -168,27 +268,72 @@ router.post('/users/:id/message', async (req, res) => {
       },
     });
 
+    await logAdminAction(req, 'user_messaged', user, message.trim(), { title: (title || '').trim() });
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 router.delete('/users/:id', async (req, res) => {
+  return res.status(410).json({ error: 'Direct account deletion is disabled. Users must request deletion and an admin must approve it.' });
+});
+
+
+// ── USER PROFILE REPORTS ─────────────────────────────────────────────────────
+router.get('/user-reports', async (req, res) => {
   try {
-    const user = await User.findById(req.params.id);
-    if (!user) return res.status(404).json({ error: 'User not found' });
-    if (user.role === 'admin') return res.status(403).json({ error: 'Cannot delete admin accounts' });
+    const status = ['pending','resolved','dismissed','all'].includes(req.query.status) ? req.query.status : 'pending';
+    const filter = status === 'all' ? {} : { status };
+    const reports = await UserReport.find(filter)
+      .populate('reported_user_id', 'full_name email role rating rating_count report_count discoverability_score is_verified account_status')
+      .populate('reporter_id', 'full_name email role')
+      .populate('resolved_by', 'full_name')
+      .sort({ created_at: -1 }).limit(200).lean();
+    res.json({ reports: reports.map(r => ({ ...r, id: r._id })) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 
-    // Soft-delete listings
-    await Listing.updateMany({ seller_id: user._id }, { $set: { status: 'deleted' } });
-    // Delete conversations + messages
-    const convIds = (await Conversation.find({
-      $or: [{ buyer_id: user._id }, { seller_id: user._id }]
-    }).select('_id').lean()).map(c => c._id);
-    await Message.deleteMany({ conversation_id: { $in: convIds } });
-    await Conversation.deleteMany({ _id: { $in: convIds } });
-    // Delete user
-    await User.findByIdAndDelete(user._id);
+router.post('/user-reports/:id/resolve', async (req, res) => {
+  try {
+    const { fault_confirmed, admin_note = '', action = 'none' } = req.body;
+    if (typeof fault_confirmed !== 'boolean') return res.status(400).json({ error: 'fault_confirmed must be true or false' });
+    const report = await UserReport.findById(req.params.id);
+    if (!report) return res.status(404).json({ error: 'User report not found' });
+    if (report.status !== 'pending') return res.status(409).json({ error: 'Report has already been resolved' });
 
-    res.json({ success: true });
+    const target = await User.findById(report.reported_user_id);
+    if (!target) return res.status(404).json({ error: 'Reported user no longer exists' });
+
+    report.status = fault_confirmed ? 'resolved' : 'dismissed';
+    report.fault_confirmed = fault_confirmed;
+    report.admin_note = String(admin_note || '').trim();
+    report.resolved_at = new Date();
+    report.resolved_by = req.user.id;
+    await report.save();
+
+    if (fault_confirmed) {
+      const penalty = target.role === 'seller' ? 10 : 0;
+      target.report_count = Number(target.report_count || 0) + 1;
+      if (target.role === 'seller') target.discoverability_score = Math.max(0, Number(target.discoverability_score ?? 100) - penalty);
+      await target.save();
+    }
+
+    if (action === 'warn') {
+      target.account_status = 'warned';
+      target.warn_reason = report.admin_note || 'A user report was upheld by an administrator.';
+      target.warned_at = new Date();
+      await target.save();
+    } else if (action === 'suspend') {
+      target.account_status = 'suspended';
+      target.suspend_reason = report.admin_note || 'A user report was upheld by an administrator.';
+      target.suspended_at = new Date();
+      await target.save();
+    }
+
+    await logAdminAction(req, fault_confirmed ? 'user_report_upheld' : 'user_report_dismissed', target, report.admin_note, {
+      report_id: String(report._id), action, fault_confirmed,
+      discoverability_score: target.discoverability_score,
+    });
+
+    res.json({ success: true, report: { ...report.toObject(), id: report._id }, user: { id: target._id, full_name: target.full_name, account_status: target.account_status, discoverability_score: target.discoverability_score, report_count: target.report_count } });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -356,6 +501,7 @@ router.post('/broadcast', async (req, res) => {
       }).catch(() => {});
     });
 
+    await logAdminAction(req, 'broadcast_sent', null, '', { broadcast_id: String(broadcast._id), recipient_count: validIds.length, title: (title || '').trim() });
     res.json({ success: true, recipient_count: validIds.length, broadcast_id: broadcast._id });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -543,90 +689,6 @@ router.post('/conversations/:reportId/resolve', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// GET /api/admin/escrow
-router.get('/escrow', async (req, res) => {
-  try {
-    const orders = await Order.find({
-      $or: [
-        { escrow_status: 'held' },
-        { payout_status: { $in: ['pending', 'queued', 'sent', 'failed'] } },
-        { dispute_status: { $in: ['open', 'resolved'] } },
-      ],
-    })
-      .populate('buyer_id', 'full_name email')
-      .populate('seller_id', 'full_name email')
-      .populate('listing_id', 'title price')
-      .sort({ created_at: -1 })
-      .lean();
-
-    res.json({
-      orders: orders.map(o => ({
-        ...o,
-        id: o._id,
-        buyer_name: o.buyer_id?.full_name,
-        seller_name: o.seller_id?.full_name,
-        listing_title: o.listing_id?.title,
-      })),
-    });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-// POST /api/admin/escrow/:id/release
-router.post('/escrow/:id/release', async (req, res) => {
-  try {
-    const { reason } = req.body;
-    const order = await Order.findById(req.params.id);
-    if (!order) return res.status(404).json({ error: 'Order not found' });
-    if (order.escrow_status === 'released') {
-      return res.status(400).json({ error: 'Escrow has already been released' });
-    }
-
-    const payoutAmount = Number(order.seller_payout_amount || order.amount);
-    order.escrow_status = 'released';
-    order.status = 'completed';
-    order.released_at = new Date();
-    order.dispute_reason = reason || '';
-    order.dispute_status = 'resolved';
-    order.payout_status = 'queued';
-    await order.save();
-
-    await Listing.findByIdAndUpdate(order.listing_id, { $set: { status: 'sold' } });
-    res.json({ success: true, payout_amount: payoutAmount, order_id: order._id });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-// POST /api/admin/escrow/:id/dispute
-router.post('/escrow/:id/dispute', async (req, res) => {
-  try {
-    const { reason } = req.body;
-    if (!reason?.trim()) return res.status(400).json({ error: 'Reason is required' });
-    const order = await Order.findById(req.params.id);
-    if (!order) return res.status(404).json({ error: 'Order not found' });
-
-    order.dispute_status = 'open';
-    order.dispute_reason = reason.trim();
-    order.escrow_status = 'disputed';
-    order.status = 'disputed';
-    await order.save();
-
-    await notifyUser(String(order.buyer_id), {
-      title: 'Order dispute opened',
-      body: reason.trim(),
-      type: 'dispute',
-      url: `/pages/messages.html?conv=${order._id}`,
-    }).catch(() => {});
-
-    await notifyUser(String(order.seller_id), {
-      title: 'Order dispute opened',
-      body: reason.trim(),
-      type: 'dispute',
-      url: `/pages/messages.html?conv=${order._id}`,
-    }).catch(() => {});
-
-    res.json({ success: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
 // POST /api/admin/conversations/:reportId/notify — send notification message to one user
 router.post('/conversations/:reportId/notify', async (req, res) => {
   try {
@@ -659,6 +721,7 @@ router.post('/conversations/:reportId/notify', async (req, res) => {
     });
 
     const { notifyUser } = require('../db/push');
+const { sendSellerDecisionEmail } = require('../utils/email');
     notifyUser(String(user_id), {
       title: '📣 Admin Notice',
       body: message.trim().slice(0, 100),

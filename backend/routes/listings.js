@@ -1,7 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const { Listing, User, SavedListing, Order, CartItem } = require('../db/database');
-const { authMiddleware, optionalAuth } = require('../middleware/auth');
+const { authMiddleware, optionalAuth, sellerApprovalMiddleware } = require('../middleware/auth');
 const { notifyUser } = require('../db/push');
 const { moderateListing } = require('../utils/aiModerator');
 
@@ -98,7 +98,7 @@ router.get('/', optionalAuth, async (req, res) => {
       total = await Listing.countDocuments(filter);
       listings = await Listing
         .find(filter)
-        .populate('seller_id', 'full_name rating is_verified')
+        .populate('seller_id', 'full_name rating is_verified discoverability_score')
         .sort(sortMap[sort])
         .skip(skip).limit(parseInt(limit)).lean();
     } else {
@@ -109,11 +109,15 @@ router.get('/', optionalAuth, async (req, res) => {
       // more likely to surface earlier, not guaranteed to.
       const weekKey    = currentWeekKey();
       const preferred  = await getPreferredCategories(req.user?.id);
-      const all = await Listing.find(filter).populate('seller_id', 'full_name rating is_verified').lean();
+      const all = await Listing.find(filter).populate('seller_id', 'full_name rating is_verified discoverability_score').lean();
 
       const scored = all.map(l => {
         const base = stableHash(weekKey + l._id.toString());
-        const score = preferred.includes(l.category) ? base * 0.5 : base;
+        const categoryScore = preferred.includes(l.category) ? base * 0.5 : base;
+        // Admin-upheld seller reports reduce marketplace discoverability without
+        // automatically removing the seller's listings. 100 = normal visibility.
+        const discoverability = Math.max(0, Math.min(100, Number(l.seller_id?.discoverability_score ?? 100)));
+        const score = categoryScore * (0.55 + (discoverability / 100) * 0.45);
         return { l, score };
       });
       scored.sort((a, b) => a.score - b.score);
@@ -128,6 +132,7 @@ router.get('/', optionalAuth, async (req, res) => {
       seller_name:     l.seller_id?.full_name,
       seller_rating:   l.seller_id?.rating,
       seller_verified: l.seller_id?.is_verified,
+      seller_discoverability: l.seller_id?.discoverability_score ?? 100,
     }));
 
     res.json({ listings: enriched, total, page: parseInt(page), pages: Math.ceil(total / parseInt(limit)) });
@@ -154,6 +159,7 @@ router.get('/saved', authMiddleware, async (req, res) => {
           seller_name:     l.seller_id?.full_name,
           seller_rating:   l.seller_id?.rating,
           seller_verified: l.seller_id?.is_verified,
+      seller_discoverability: l.seller_id?.discoverability_score ?? 100,
           seller_id:       l.seller_id?._id || l.seller_id,
           is_saved:        true,
           is_expired:      false,
@@ -199,11 +205,14 @@ router.get('/:id', optionalAuth, async (req, res) => {
       seller_verified:     s.is_verified,
       seller_joined:       s.created_at,
       seller_university:  s.university,
+      seller_location_type: s.seller_location_type || (s.shop_name ? 'shop' : 'hostel'),
       seller_hostel:       s.hostel_name,
       seller_room:         s.room_number,
       seller_shop:         s.shop_name,
       seller_shop_number:  s.shop_number,
+      seller_shop_address: s.shop_address,
       seller_delivery_info: s.delivery_info,
+      seller_id:          s._id || listing.seller_id,
       campus:              s.university,
       is_saved,
       is_expired:          isListingExpired(listing),
@@ -218,8 +227,8 @@ router.get('/:id', optionalAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// POST /api/listings — seller only, must have credits
-router.post('/', authMiddleware, async (req, res) => {
+// POST /api/listings — seller only; listings are free
+router.post('/', sellerApprovalMiddleware, async (req, res) => {
   try {
     const user = await User.findById(req.user.id);
     if (!user) return res.status(404).json({ error: 'User not found' });
@@ -228,7 +237,7 @@ router.post('/', authMiddleware, async (req, res) => {
     const { title, description, price, original_price, category, condition, images, delivery_window } = req.body;
     if (!title || !description || !price || !category || !condition)
       return res.status(400).json({ error: 'Missing required fields' });
-    const allowedWindows = ['6h','12h','1d','3d','7d'];
+    const allowedWindows = ['5m','6h','12h','1d','3d','7d'];
     if (delivery_window && !allowedWindows.includes(delivery_window))
       return res.status(400).json({ error: 'Invalid delivery window' });
 
@@ -278,7 +287,7 @@ router.post('/', authMiddleware, async (req, res) => {
 const EDIT_LOCK_MS = 90 * 60 * 1000; // 90 minutes
 
 // PUT /api/listings/:id
-router.put('/:id', authMiddleware, async (req, res) => {
+router.put('/:id', sellerApprovalMiddleware, async (req, res) => {
   try {
     const listing = await Listing.findById(req.params.id);
     if (!listing) return res.status(404).json({ error: 'Not found' });
@@ -292,7 +301,7 @@ router.put('/:id', authMiddleware, async (req, res) => {
       return res.status(403).json({ error: 'This listing has expired. Renew it before editing.' });
 
     const { title, description, price, original_price, category, condition, status, images, delivery_window } = req.body;
-    const allowedWindows = ['6h','12h','1d','3d','7d'];
+    const allowedWindows = ['5m','6h','12h','1d','3d','7d'];
     if (delivery_window && !allowedWindows.includes(delivery_window))
       return res.status(400).json({ error: 'Invalid delivery window' });
     if (Array.isArray(images) && images.length > 5)
@@ -311,7 +320,7 @@ router.put('/:id', authMiddleware, async (req, res) => {
 // This is a lifecycle action, not a content edit, so it's not subject to the
 // 90-minute edit lock. A sold listing immediately leaves the active
 // marketplace (GET / only returns status:'active' listings).
-router.post('/:id/mark-sold', authMiddleware, async (req, res) => {
+router.post('/:id/mark-sold', sellerApprovalMiddleware, async (req, res) => {
   try {
     const listing = await Listing.findById(req.params.id);
     if (!listing) return res.status(404).json({ error: 'Not found' });
@@ -326,7 +335,7 @@ router.post('/:id/mark-sold', authMiddleware, async (req, res) => {
 
 // POST /api/listings/:id/relist — seller undoes a "mark as sold", putting the
 // listing back on the active marketplace.
-router.post('/:id/relist', authMiddleware, async (req, res) => {
+router.post('/:id/relist', sellerApprovalMiddleware, async (req, res) => {
   try {
     const listing = await Listing.findById(req.params.id);
     if (!listing) return res.status(404).json({ error: 'Not found' });
@@ -345,7 +354,7 @@ router.post('/:id/relist', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/listings/:id
-router.delete('/:id', authMiddleware, async (req, res) => {
+router.delete('/:id', sellerApprovalMiddleware, async (req, res) => {
   try {
     const listing = await Listing.findById(req.params.id);
     if (!listing) return res.status(404).json({ error: 'Not found' });

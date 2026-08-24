@@ -686,6 +686,15 @@ body {
     </button>
 
     <div class="admin-nav-section">Manage</div>
+    <button class="admin-nav-item" data-tab="seller-approvals">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 7h-9"/><path d="M20 12h-9"/><path d="M20 17h-9"/><circle cx="5" cy="7" r="2"/><circle cx="5" cy="12" r="2"/><circle cx="5" cy="17" r="2"/></svg>
+      Seller Approvals
+    </button>
+    <button class="admin-nav-item" data-tab="deletion-requests">Account Deletions</button>
+    <button class="admin-nav-item" data-tab="actions">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-6"/></svg>
+      Admin Actions
+    </button>
     <button class="admin-nav-item" data-tab="users">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
       Users
@@ -708,9 +717,9 @@ body {
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
       Reports
     </button>
-    <button class="admin-nav-item" data-tab="escrow">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 4 6v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V6l-8-4Z"/><path d="m9.5 12 1.5 1.5 3.5-4"/></svg>
-      Escrow
+    <button class="admin-nav-item" data-tab="user-reports">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+      User Reports
     </button>
     <button class="admin-nav-item" data-tab="flagged">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
@@ -804,7 +813,7 @@ api.patch = (path, body) => api.request('PATCH', path, body, true);
 function adminLogout() { adminAuth.clear(); window.location.replace('admin-login.html'); }
 
 // ── Tab routing ─────────────────────────────────────────────────────────────
-const TABS = { overview: 'Overview', users: 'Users', listings: 'Listings', broadcast: 'Broadcast', hostels: 'Hostels', messages: 'Reports', escrow: 'Escrow', flagged: 'AI Flagged' };
+const TABS = { overview: 'Overview', 'seller-approvals': 'Seller Approvals', 'deletion-requests': 'Account Deletions', actions: 'Admin Actions', users: 'Users', listings: 'Listings', broadcast: 'Broadcast', hostels: 'Hostels', messages: 'Conversation Reports', 'user-reports': 'User Reports', flagged: 'AI Flagged' };
 let currentTab = 'overview';
 
 document.querySelectorAll('.admin-nav-item[data-tab]').forEach(btn => {
@@ -842,13 +851,96 @@ function switchTab(tab) {
   const content = document.getElementById('admin-content');
   content.innerHTML = '<div class="admin-empty">Loading…</div>';
   if (tab === 'overview')  renderOverview();
+  if (tab === 'seller-approvals') renderSellerApprovals();
+  if (tab === 'deletion-requests') renderDeletionRequests();
+  if (tab === 'actions') renderAdminActions();
   if (tab === 'users')     renderUsers();
   if (tab === 'listings')  renderListings();
   if (tab === 'broadcast') renderBroadcast();
   if (tab === 'hostels')   renderHostels();
   if (tab === 'messages')  renderMessages();
-  if (tab === 'escrow')    renderEscrow();
+  if (tab === 'user-reports') renderUserReports();
   if (tab === 'flagged')   renderFlagged();
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// SELLER APPROVALS
+// ══════════════════════════════════════════════════════════════════════════════
+async function renderSellerApprovals() {
+  const c = document.getElementById('admin-content');
+  c.innerHTML = '<div class="admin-empty">Loading seller applications…</div>';
+  try {
+    const data = await api.get('/admin/seller-applications?status=pending&limit=100');
+    const sellers = data.sellers || [];
+    c.innerHTML = `
+      <div style="margin-bottom:18px;"><div class="section-kicker" style="margin-bottom:6px;">Seller onboarding</div><h2 style="font-size:28px;letter-spacing:-.5px;">Pending seller applications</h2><p style="color:var(--ink-3);font-size:13px;margin-top:6px;">Review identity documents and profile details before approving access. Sellers are told to allow up to 6 hours.</p></div>
+      ${sellers.length ? `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Seller</th><th>Level / Hostel / Room</th><th>ID</th><th>Submitted</th><th>Action</th></tr></thead><tbody>
+      ${sellers.map(u => `<tr>
+        <td><strong>${escHtml(u.full_name)}</strong><br><span style="font-size:12px;color:var(--ink-3);">${escHtml(u.email)}</span><br><span style="font-size:12px;">${escHtml(u.shop_name || 'No shop name')}</span></td>
+        <td>${escHtml(u.level || '—')}<br>${escHtml(u.hostel_name || '—')} · ${escHtml(u.room_number || '—')}</td>
+        <td>${escHtml(u.id_type === 'school_id' ? 'ACU School ID' : 'NIN')}<br><a href="${escHtml(u.id_front_url || '#')}" target="_blank" rel="noopener">Front</a> · <a href="${escHtml(u.id_back_url || '#')}" target="_blank" rel="noopener">Back</a></td>
+        <td>${fmtTime(u.seller_approval_requested_at)}</td>
+        <td style="white-space:nowrap;"><button class="btn btn-surface btn-sm" data-view-seller="${u.id}">View details</button> <button class="btn btn-primary btn-sm" data-approve-seller="${u.id}">Approve</button> <button class="btn btn-ghost btn-sm" data-reject-seller="${u.id}">Reject</button></td>
+      </tr>`).join('')}</tbody></table></div>` : '<div class="admin-empty">No pending seller applications.</div>'}`;
+    c.querySelectorAll('[data-view-seller]').forEach(btn => btn.addEventListener('click', () => {
+      const u = sellers.find(x => String(x.id) === String(btn.dataset.viewSeller));
+      if (!u) return;
+      const idLabel = u.id_type === 'school_id' ? 'ACU School ID' : 'NIN';
+      showDrawer(`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;"><div><div class="section-kicker">Seller registration</div><h2 style="margin:4px 0 0;font-size:24px;">${escHtml(u.full_name)}</h2></div><button class="btn btn-ghost btn-sm" onclick="closeDrawer()">Close</button></div>
+        <div style="display:grid;gap:14px;">
+          <div><strong>Email</strong><div>${escHtml(u.email)}</div></div>
+          <div><strong>Level</strong><div>${escHtml(u.level || '—')}</div></div>
+          <div><strong>Seller location</strong><div>${escHtml(u.seller_location_type || '—')}</div></div>
+          ${u.seller_location_type === 'hostel' ? `<div><strong>Hostel / Room</strong><div>${escHtml(u.hostel_name || '—')} · ${escHtml(u.room_number || '—')}</div></div>` : ''}
+          ${u.seller_location_type === 'shop' ? `<div><strong>Shop</strong><div>${escHtml(u.shop_name || '—')} · ${escHtml(u.shop_number || '—')}<br>${escHtml(u.shop_address || '—')}</div></div>` : ''}
+          <div><strong>Delivery information</strong><div>${escHtml(u.delivery_info || '—')}</div></div>
+          <div><strong>ID verification</strong><div>${idLabel}</div><div style="display:flex;gap:10px;margin-top:8px;">${u.id_front_url ? `<a class="btn btn-surface btn-sm" href="${escHtml(u.id_front_url)}" target="_blank" rel="noopener">View front</a>` : ''}${u.id_back_url ? `<a class="btn btn-surface btn-sm" href="${escHtml(u.id_back_url)}" target="_blank" rel="noopener">View back</a>` : ''}</div></div>
+          <div><strong>Registration submitted</strong><div>${fmtTime(u.seller_approval_requested_at)}</div></div>
+        </div>`);
+    }));
+    c.querySelectorAll('[data-approve-seller]').forEach(btn => btn.addEventListener('click', async () => {
+      if (!confirm('Approve this seller? They will be able to use the seller account immediately.')) return;
+      btn.disabled = true;
+      try { await api.post(`/admin/seller-applications/${btn.dataset.approveSeller}/approve`, {}); toast('Seller approved.', 'success'); renderSellerApprovals(); }
+      catch(e) { toast(e.message, 'error'); btn.disabled = false; }
+    }));
+    c.querySelectorAll('[data-reject-seller]').forEach(btn => btn.addEventListener('click', () => {
+      showModal({ title:'Reject seller application', sub:'A rejection reason is compulsory and will be shown to the seller.', placeholder:'Explain why this seller application is being rejected…', confirmLabel:'Reject application', confirmClass:'btn-danger', onConfirm: async reason => {
+        try { await api.post(`/admin/seller-applications/${btn.dataset.rejectSeller}/reject`, { reason }); toast('Seller rejected and notified.', 'success'); renderSellerApprovals(); }
+        catch(e) { toast(e.message, 'error'); }
+      }});
+    }));
+  } catch(e) { c.innerHTML = `<div class="admin-empty">Failed to load seller applications: ${escHtml(e.message)}</div>`; }
+}
+
+async function renderDeletionRequests() {
+  const c = document.getElementById('admin-content');
+  c.innerHTML = '<div class="admin-empty">Loading deletion requests…</div>';
+  try {
+    const data = await api.get('/admin/deletion-requests?status=pending');
+    const users = data.users || [];
+    c.innerHTML = `<div style="margin-bottom:18px;"><div class="section-kicker">Account management</div><h2 style="font-size:28px;margin-top:6px;">Account deletion requests</h2><p style="color:var(--ink-3);font-size:13px;">Review the user's reason, ratings, warnings and history before approving deletion. Approved accounts are disabled while their data is retained for one year.</p></div>
+      ${users.length ? `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>User</th><th>Reason</th><th>Rating</th><th>Warnings</th><th>Requested</th><th>Action</th></tr></thead><tbody>${users.map(u => `<tr><td><strong>${escHtml(u.full_name)}</strong><br><span style="font-size:12px;color:var(--ink-3);">${escHtml(u.email)}</span></td><td style="max-width:280px;white-space:normal;">${escHtml(u.deletion_reason)}</td><td>${Number(u.rating || 0).toFixed(1)} (${u.rating_count || 0})</td><td>${u.warned_at ? escHtml(u.warn_reason || 'Warned') : 'None'}</td><td>${fmtTime(u.deletion_requested_at)}</td><td style="white-space:nowrap;"><button class="btn btn-primary btn-sm" data-approve-delete="${u.id}">Approve</button> <button class="btn btn-ghost btn-sm" data-reject-delete="${u.id}">Reject</button> <button class="btn btn-surface btn-sm" data-view-delete-user="${u.id}">View</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="admin-empty">No pending account deletion requests.</div>'}`;
+    c.querySelectorAll('[data-approve-delete]').forEach(btn => btn.addEventListener('click', async () => {
+      if (!confirm('Approve this account deletion? The account will be disabled and its data retained for one year.')) return;
+      btn.disabled = true;
+      try { await api.post(`/admin/deletion-requests/${btn.dataset.approveDelete}/approve`, {}); toast('Account deletion approved.', 'success'); renderDeletionRequests(); } catch(e) { toast(e.message,'error'); btn.disabled=false; }
+    }));
+    c.querySelectorAll('[data-reject-delete]').forEach(btn => btn.addEventListener('click', () => showModal({ title:'Reject deletion request', sub:'Give the user a reason why their deletion request was rejected.', placeholder:'Reason for rejecting this request…', confirmLabel:'Reject request', confirmClass:'btn-primary', onConfirm: async reason => { try { await api.post(`/admin/deletion-requests/${btn.dataset.rejectDelete}/reject`, { reason }); toast('Deletion request rejected.','success'); renderDeletionRequests(); } catch(e) { toast(e.message,'error'); } } })));
+    c.querySelectorAll('[data-view-delete-user]').forEach(btn => btn.addEventListener('click', async () => { try { const u = await api.get(`/admin/users/${btn.dataset.viewDeleteUser}`); showDrawer(`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;"><div><div class="section-kicker">User history</div><h2 style="margin:4px 0 0;font-size:24px;">${escHtml(u.full_name)}</h2></div><button class="btn btn-ghost btn-sm" onclick="closeDrawer()">Close</button></div><div style="display:grid;gap:16px;"><div><strong>Deletion reason</strong><p>${escHtml(u.deletion_reason || '—')}</p></div><div><strong>Rating</strong><p>${Number(u.rating||0).toFixed(1)} from ${u.rating_count||0} rating(s)</p></div><div><strong>Warnings / status</strong><p>${escHtml(u.warn_reason || 'No warning')} · ${escHtml(u.account_status)}</p></div><div><strong>Admin actions</strong><div style="display:grid;gap:8px;">${(u.admin_actions||[]).map(a => `<div style="padding:10px;border:1px solid var(--border);border-radius:10px;"><strong>${escHtml(a.action)}</strong> · ${fmtTime(a.created_at)}<br><span style="font-size:12px;color:var(--ink-3);">${escHtml(a.reason||'')}</span></div>`).join('') || 'None'}</div></div><div><strong>User activity</strong><div style="display:grid;gap:8px;max-height:300px;overflow:auto;">${(u.user_activities||[]).map(a => `<div style="padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px;"><strong>${escHtml(a.action)}</strong><br><span style="color:var(--ink-3);">${fmtTime(a.created_at)} · ${a.status_code || ''}</span></div>`).join('') || 'None'}</div></div><div><strong>Ratings received</strong><div>${(u.ratings_received||[]).map(r => `<div style="padding:8px 0;border-bottom:1px solid var(--border);">${r.buyer_rating}/5 — ${escHtml(r.buyer_review||'No written review')}</div>`).join('') || 'None'}</div></div></div>`); } catch(e) { toast(e.message,'error'); } }));
+  } catch(e) { c.innerHTML = `<div class="admin-empty">Failed to load deletion requests: ${escHtml(e.message)}</div>`; }
+}
+
+async function renderAdminActions() {
+  const c = document.getElementById('admin-content');
+  c.innerHTML = '<div class="admin-empty">Loading admin actions…</div>';
+  try {
+    const data = await api.get('/admin/actions?limit=100');
+    const actions = data.actions || [];
+    const labels = { seller_approved:'Approved seller', seller_rejected:'Rejected seller', user_warned:'Warned user', user_suspended:'Suspended user', user_unsuspended:'Restored user' };
+    c.innerHTML = `<div style="margin-bottom:18px;"><div class="section-kicker" style="margin-bottom:6px;">Audit trail</div><h2 style="font-size:28px;letter-spacing:-.5px;">Admin Actions</h2><p style="color:var(--ink-3);font-size:13px;margin-top:6px;">Every important admin action is recorded here so other administrators can see who did what and when.</p></div>
+      ${actions.length ? `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Date</th><th>Admin</th><th>Action</th><th>Target</th><th>Reason</th></tr></thead><tbody>${actions.map(a => `<tr><td>${fmtTime(a.created_at)}</td><td><strong>${escHtml(a.admin_name)}</strong></td><td>${escHtml(labels[a.action] || a.action)}</td><td>${escHtml(a.target_user_name || a.target_user_email || '—')}</td><td>${escHtml(a.reason || '—')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="admin-empty">No admin actions recorded yet.</div>'}`;
+  } catch(e) { c.innerHTML = `<div class="admin-empty">Failed to load admin actions: ${escHtml(e.message)}</div>`; }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -1096,92 +1188,6 @@ async function deleteHostel(id) {
     toast('Hostel removed', 'success');
     renderHostels();
   } catch (e) { toast(e.message, 'error'); }
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// ESCROW DISPUTES & PAYOUTS
-// ══════════════════════════════════════════════════════════════════════════════
-async function renderEscrow() {
-  const c = document.getElementById('admin-content');
-  c.innerHTML = `
-    <div class="admin-table-wrap" id="escrow-table-wrap">
-      <table class="admin-table">
-        <thead><tr>
-          <th>Order</th><th>Buyer</th><th>Seller</th><th>Escrow</th><th>Amount</th><th>Dispute</th><th>Actions</th>
-        </tr></thead>
-        <tbody id="escrow-tbody"><tr><td colspan="7" style="padding:26px;text-align:center;color:var(--ink-3);">Loading escrow orders…</td></tr></tbody>
-      </table>
-    </div>`;
-
-  try {
-    const data = await api.get('/admin/escrow');
-    const rows = data.orders || [];
-    const tbody = document.getElementById('escrow-tbody');
-    if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="7" style="padding:26px;text-align:center;color:var(--ink-3);">No escrow activity right now.</td></tr>';
-      return;
-    }
-
-    tbody.innerHTML = rows.map(o => `
-      <tr>
-        <td>${escHtml(o.listing_title || 'Order ' + String(o._id || o.id).slice(-6))}</td>
-        <td>${escHtml(o.buyer_name || '—')}</td>
-        <td>${escHtml(o.seller_name || '—')}</td>
-        <td><span class="badge ${o.escrow_status === 'released' ? 'badge-active-l' : o.escrow_status === 'disputed' ? 'badge-warned' : 'badge-pending'}">${escHtml(o.escrow_status || 'held')}</span></td>
-        <td>${formatCurrency(o.amount || 0)}</td>
-        <td>${escHtml(o.dispute_status || 'none')}</td>
-        <td>
-          <div class="action-btns">
-            ${o.escrow_status !== 'released' ? `<button class="action-btn view" data-escrow-action="release" data-id="${o.id}">Release</button>` : ''}
-            <button class="action-btn warn" data-escrow-action="dispute" data-id="${o.id}">Dispute</button>
-          </div>
-        </td>
-      </tr>`).join('');
-
-    document.getElementById('escrow-table-wrap').addEventListener('click', e => {
-      const btn = e.target.closest('[data-escrow-action]');
-      if (!btn) return;
-      const { escrowAction, id } = btn.dataset;
-      if (escrowAction === 'release') releaseEscrowOrder(id);
-      if (escrowAction === 'dispute') openEscrowDispute(id);
-    }, { once: true });
-  } catch (e) {
-    c.innerHTML = `<div class="admin-empty">Failed to load escrow data: ${e.message}</div>`;
-  }
-}
-
-function releaseEscrowOrder(id) {
-  showModal({
-    title: 'Release escrow funds',
-    sub: 'Approve the payout to the seller and close this order.',
-    placeholder: 'Optional admin note for the payout record…',
-    confirmLabel: 'Release funds',
-    confirmClass: 'btn-primary',
-    onConfirm: async (reason) => {
-      try {
-        await api.post(`/admin/escrow/${id}/release`, { reason: reason || '' });
-        toast('Escrow released to seller.', 'success');
-        renderEscrow();
-      } catch (e) { toast(e.message, 'error'); }
-    }
-  });
-}
-
-function openEscrowDispute(id) {
-  showModal({
-    title: 'Open escrow dispute',
-    sub: 'Escrow is paused until a moderator resolves this issue.',
-    placeholder: 'Describe the dispute or policy issue…',
-    confirmLabel: 'Open dispute',
-    confirmClass: 'btn-accent',
-    onConfirm: async (reason) => {
-      try {
-        await api.post(`/admin/escrow/${id}/dispute`, { reason });
-        toast('Escrow dispute opened.', 'success');
-        renderEscrow();
-      } catch (e) { toast(e.message, 'error'); }
-    }
-  });
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1869,6 +1875,61 @@ function removeListingConfirm(id, title) {
       } catch(e) { toast(e.message, 'error'); }
     }
   });
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// USER PROFILE REPORTS
+// ══════════════════════════════════════════════════════════════════════════════
+async function renderUserReports() {
+  const c = document.getElementById('admin-content');
+  c.innerHTML = `<div style="margin-bottom:18px;"><div class="section-kicker">Safety</div><h2 style="font-size:28px;">User profile reports</h2><p style="color:var(--ink-3);font-size:13px;margin-top:6px;">Review reports submitted from buyer and seller profiles. Upholding a seller report lowers their marketplace discoverability; you can also warn or suspend the account.</p></div><div id="user-report-list"></div>`;
+  await fetchUserReports('pending');
+}
+
+async function fetchUserReports(status = 'pending') {
+  const c = document.getElementById('user-report-list');
+  if (!c) return;
+  try {
+    const data = await api.get(`/admin/user-reports?status=${status}`);
+    const reports = data.reports || [];
+    c.innerHTML = `<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+      ${['pending','resolved','dismissed','all'].map(s => `<button class="btn btn-${s===status?'primary':'surface'} btn-sm" data-ur-status="${s}">${s[0].toUpperCase()+s.slice(1)}</button>`).join('')}
+    </div>` + (reports.length ? reports.map(r => {
+      const u = r.reported_user_id || {};
+      const reporter = r.reporter_id || {};
+      return `<div class="card" style="padding:16px;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div><strong>${escHtml(u.full_name || 'Unknown user')}</strong> <span class="badge badge-surface">${escHtml(u.role || '')}</span><div style="font-size:12px;color:var(--ink-3);margin-top:3px;">Reported by ${escHtml(reporter.full_name || 'Unknown')} · ${fmtTime(r.created_at)}</div></div>
+          <span class="report-badge ${r.status}">${r.status}</span>
+        </div>
+        <div style="margin-top:12px;padding:11px;background:var(--bg);border-radius:9px;font-size:13px;">${escHtml(r.reason)}</div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--ink-3);">
+          <span>Reports upheld: ${u.report_count || 0}</span><span>Discoverability: ${u.discoverability_score ?? 100}/100</span><span>Rating: ${u.rating ? Number(u.rating).toFixed(1) : '—'}</span>
+        </div>
+        ${r.status === 'pending' ? `<div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap;">
+          <select class="form-input" data-ur-action="${r.id}" style="max-width:150px;"><option value="none">No account action</option><option value="warn">Warn user</option><option value="suspend">Suspend user</option></select>
+          <input class="form-input" data-ur-note="${r.id}" placeholder="Admin note / reason" style="flex:1;min-width:220px;">
+          <button class="btn btn-primary btn-sm" data-ur-uphold="${r.id}">Uphold report</button>
+          <button class="btn btn-surface btn-sm" data-ur-dismiss="${r.id}">Dismiss</button>
+        </div>` : `<div style="margin-top:10px;font-size:12px;color:var(--ink-3);">${r.fault_confirmed ? 'Report upheld.' : 'Report dismissed.'}${r.admin_note ? ' ' + escHtml(r.admin_note) : ''}</div>`}
+      </div>`;
+    }).join('') : `<div class="admin-empty">No ${status === 'all' ? '' : status + ' '}user reports.</div>`);
+
+    c.querySelectorAll('[data-ur-status]').forEach(b => b.onclick = () => fetchUserReports(b.dataset.urStatus));
+    c.querySelectorAll('[data-ur-uphold]').forEach(b => b.onclick = () => resolveUserReport(b.dataset.urUphold, true));
+    c.querySelectorAll('[data-ur-dismiss]').forEach(b => b.onclick = () => resolveUserReport(b.dataset.urDismiss, false));
+  } catch (e) { c.innerHTML = `<div class="admin-empty">${escHtml(e.message)}</div>`; }
+}
+
+async function resolveUserReport(id, upheld) {
+  const action = document.querySelector(`[data-ur-action="${id}"]`)?.value || 'none';
+  const note = document.querySelector(`[data-ur-note="${id}"]`)?.value?.trim() || '';
+  if (upheld && !note) { toast('Add an admin note/reason before upholding a report.', 'error'); return; }
+  try {
+    await api.post(`/admin/user-reports/${id}/resolve`, { fault_confirmed: upheld, admin_note: note, action });
+    toast(upheld ? 'Report upheld and user record updated.' : 'Report dismissed.', 'success');
+    await fetchUserReports('pending');
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

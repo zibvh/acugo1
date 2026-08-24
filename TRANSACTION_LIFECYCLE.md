@@ -1,308 +1,103 @@
-# Bixcart Transaction Lifecycle & Escrow System
+# Bixcart Transaction Lifecycle & Paystack Split System
 
-## Overview
+Bixcart uses **Paystack Split Payments** for marketplace checkout. Seller bank accounts are connected as Paystack subaccounts, and every checkout is split automatically between Bixcart and the participating sellers. There is no separate Bixcart-held balance and no post-delivery transfer.
 
-The Bixcart marketplace now enforces a complete escrow-based transaction lifecycle with automatic deadlines, seller acceptance windows, and profile health penalties. This protects both buyers and sellers while ensuring platform trust.
+## 1. Seller payment setup
 
----
+1. An approved seller enters their bank details in Bixcart.
+2. Bixcart verifies the account with Paystack.
+3. Bixcart creates a Paystack subaccount for that seller and stores the subaccount code server-side.
+4. The subaccount code is never exposed to the browser.
 
-## Complete Transaction Flow
+## 2. Buyer checkout
 
-### Phase 1: Payment & Escrow Hold (Immediate)
+1. Buyer adds one or more listings to the cart.
+2. Bixcart groups cart items by seller.
+3. The backend calculates each seller's commission tier (7% down to the 5.5% floor).
+4. Bixcart creates a **dynamic flat Paystack Split**:
+   - each seller receives their calculated seller share;
+   - Bixcart receives the remaining commission share;
+   - `bearer_type: "all"` makes Paystack share processing fees across the main account and participating subaccounts.
+5. Buyer completes the Paystack checkout.
+6. Paystack verifies and processes the transaction.
+7. Bixcart creates the corresponding order records and marks the purchased listings as pending.
 
-**What Happens:**
-1. Buyer adds item to cart and completes checkout via Paystack
-2. Payment verified via Paystack API
-3. Order created with:
-   - `status = 'paid'`
-   - `escrow_status = 'held'`
-   - `response_deadline_at = now + 6 hours`
-   - `delivery_deadline_at = now + [listing's delivery_window]`
-   - Unique escrow verification code generated
+## 3. Seller response window
 
-4. Seller's listing:
-   - Moves from `status='active'` → `status='pending'` (hidden from marketplace)
-   - Funds held in escrow (Paystack holds payment)
+Every paid order has a six-hour response deadline.
 
-5. **Seller receives notifications:**
-   - Push notification: "Payment held in escrow — fulfill within deadline"
-   - Email: Includes delivery window, order ID, listing title
-   - Chat link opens automatically
+### Seller accepts
 
-**Timeline:** Immediate (< 1 second)
+- Order becomes `confirmed`.
+- Seller's delivery window starts from the acceptance time.
+- Buyer is notified.
 
----
+### Seller declines
 
-### Phase 2: Seller Response Window (6 Hours)
+- Order becomes `cancelled`.
+- Listing becomes available again.
+- Bixcart initiates a Paystack refund for the buyer.
+- Buyer receives Bixcart push/email notifications about the refund.
 
-**Option A: Seller Accepts Order**
+### Seller does not respond
 
-```
-POST /api/orders/:id/accept
-```
+When the six-hour response deadline expires:
 
-1. Seller clicks "Accept" in chat or dashboard
-2. System validates `response_deadline_at` not elapsed
-3. Order status → `'confirmed'`
-4. `seller_accepted_at` timestamp recorded
-5. Buyer notified: "Seller accepted! Delivery must happen by [date/time]"
-6. Delivery window countdown starts (6h / 12h / 1d / 3d / 7d)
+- Bixcart automatically cancels the order.
+- The listing becomes available again.
+- Bixcart initiates the Paystack refund.
+- Buyer and seller are notified.
 
-**Option B: Seller Does NOT Respond (6 hours pass)**
+## 4. Delivery
 
-1. Automatic refund triggered
-2. Buyer receives email: "Refund issued — seller didn't respond in time"
-3. Listing re-enabled → `status='active'` (visible again)
-4. Order marked `status='cancelled'`, `escrow_status='cancelled'`
-5. Buyer can rate seller (penalizes profile_health)
-6. Funds returned to buyer's Paystack account
+The seller's listing determines the delivery window: **5 minutes (test), 6 hours, 12 hours, 1 day, 3 days, or 7 days**.
 
-**Option C: Seller Explicitly Declines**
+Before handoff, the seller uses **Get Delivery Info**:
 
-- Future enhancement: Allow seller to decline and unlock listing
+- Same hostel → Bixcart confirms the shared hostel and shows the relevant delivery information.
+- Different hostels → Bixcart opens the order's delivery chat so buyer and seller can coordinate.
 
-**Timeline:** Buyer can proceed after 6 hours if no response
+After the seller has handed over the item, the seller marks the order as fulfilled. Bixcart gives the buyer the opportunity to enter the delivery verification code.
 
----
+## 5. Buyer confirms delivery
 
-### Phase 3: Delivery & Fulfillment (Variable: 6h to 7d)
+The buyer enters the code supplied by the seller.
 
-**What Happens During This Window:**
+Bixcart validates:
 
-1. Seller and buyer coordinate delivery via chat:
-   - Same hostel? → Pickup arrangement
-   - Different hostel? → Delivery logistics discussion
+- the order is still active;
+- the delivery deadline has not expired;
+- the code matches.
 
-2. Buyer location info from order:
-   - Full name, phone, address, campus, special notes
+If valid:
 
-3. Seller delivery info:
-   - Hostel name & room number (if on campus)
-   - OR shop name & shop number (if off-campus)
+1. Order becomes `completed`.
+2. Listing becomes `sold`.
+3. Seller's successful-sales count is incremented.
+4. The seller's commission tier is recalculated.
+5. The seller share has already been allocated through Paystack Split at checkout; **no second transfer is created**.
+6. Buyer can rate the seller.
 
----
+## 6. Refund lifecycle
 
-### Phase 4: Seller Fulfills Order
+Refunds are handled through Paystack's Refund API using the original transaction reference.
 
-```
-POST /api/orders/:id/mark-shipped
-```
+Bixcart tracks the refund status:
 
-**Seller Action:**
-- Clicks "Mark as Shipped" or "Fulfilled"
-- System checks: Is `delivery_deadline_at` still in future?
-  - ✓ Yes → Proceed
-  - ✗ No → Reject with message "Deadline passed, auto-refunded"
+`pending → processing → processed`
 
-**Order Updated:**
-- `status = 'fulfilled'`
-- `delivered_at = now`
-- Verification code shared with buyer (via chat)
+or
 
-**Buyer Notification:**
-- "Seller fulfilled your order — confirm the verification code"
+`pending → failed / needs-attention`
 
-**Timeline:** Within the chosen delivery window (or order fails)
+Bixcart sends its own customer notifications so buyers are not dependent on processor emails.
 
----
+## 7. Important implementation rules
 
-### Phase 5: Buyer Confirms & Escrow Releases
-
-```
-POST /api/orders/:id/confirm-delivery
-Body: { code: "XXXX-XXXX" }
-```
-
-**Buyer Action:**
-- Confirms they received the item
-- Enters the verification code from seller
-
-**System Validates:**
-- Is `delivery_deadline_at` still in future?
-  - ✓ Yes → Release escrow
-  - ✗ No → Auto-refund (deadline passed)
-- Does code match escrow_code?
-  - ✓ Yes → Proceed
-  - ✗ No → Reject, ask to retry
-
-**If Code Matches:**
-1. Escrow released: `escrow_status = 'released'`
-2. Order status → `'completed'`
-3. Listing status → `'sold'`
-4. Payout queued:
-   - Platform fee (3% + ₦300) deducted
-   - Seller payout transferred via Paystack
-   - Seller sees funds in bank within 24–48 hours
-
-5. Seller notified: "Escrow released! Payout of ₦X sent to your bank"
-6. Chat prompt: "Rate this transaction"
-
-**Timeline:** Immediate (< 1 second for release)
-
----
-
-### Phase 6: Rating & Profile Health
-
-```
-POST /api/orders/:id/rate
-Body: { rating: 5, review: "Great seller!" }
-```
-
-**Buyer Rates Seller:**
-- Star rating (1–5)
-- Optional review text
-
-**Profile Health Calculation:**
-
-| Rating | Health Change |
-|--------|---------------|
-| 5 ⭐   | +5            |
-| 4 ⭐   | +5            |
-| 3 ⭐   | 0 (neutral)   |
-| 2 ⭐   | -8            |
-| 1 ⭐   | -8            |
-
-**Profile Health Impact:**
-- Range: 0–100
-- Lower health → Lower visibility in search results
-- Affects seller discoverability and trust score
-
-**Example:**
-- Seller starts with health = 100
-- Receives a 1-star rating → health = 92
-- Receives three 2-star ratings → health = 68
-- Must get 4–5 star ratings to recover
-
----
-
-## Delivery Window Options
-
-Seller selects when creating listing:
-
-| Option | Time | Use Case |
-|--------|------|----------|
-| 6h     | 6 hours | Quick same-day pickup in hostel |
-| 12h    | 12 hours | Next-day pickup |
-| 1d     | 1 day | Standard (default) |
-| 3d     | 3 days | Furniture, large items, arranged logistics |
-| 7d     | 7 days | Items requiring shipping across campus |
-
----
-
-## Fee Structure
-
-**Listing Creation:** FREE
-
-**When Item Sells:**
-- Platform fee: **3% + ₦300**
-- Example: Item sells for ₦10,000
-  - Platform keeps: (10,000 × 0.03) + 300 = ₦600
-  - Seller receives: ₦9,400
-  - Buyer pays: ₦10,000 (no extra fee)
-
----
-
-## Notification Timeline
-
-### Seller Receives:
-
-| Time | Via | Message |
-|------|-----|---------|
-| Immediately | Push + Email | Payment held, delivery deadline |
-| 5h 55m (if no response) | Push | Respond soon or order auto-refunds |
-| On acceptance | Push | Delivery window countdown |
-| On escrow release | Push + Email | Payout sent to bank |
-
-### Buyer Receives:
-
-| Time | Via | Message |
-|------|-----|---------|
-| Immediately | In-app | Order created, awaiting seller response |
-| After 6h (if no response) | Email | Refund issued |
-| On acceptance | Chat | Seller ready, coordinate delivery |
-| On fulfillment | Chat | Seller fulfilled, confirm code |
-| On escrow release | In-app | Payout released, rate seller |
-
----
-
-## Error Cases & Auto-Refunds
-
-### Seller Doesn't Respond (6 hours)
-- Status: `'cancelled'`
-- Escrow: `'cancelled'`
-- Listing: Re-enabled (`'active'`)
-- Buyer: Auto-refunded
-- Email: Sent to buyer
-
-### Seller Doesn't Fulfill (Delivery Window Passes)
-- Buyer tries to confirm code
-- API rejects: "Deadline passed, auto-refunded"
-- Status: `'cancelled'`
-- Listing: Re-enabled
-- Buyer: Auto-refunded
-- Seller: No payout (funds returned to buyer)
-
-### Invalid Verification Code
-- Buyer enters wrong code
-- API rejects: "Code incorrect"
-- Buyer retries (unlimited attempts until deadline)
-
----
-
-## API Endpoints Summary
-
-### For Sellers:
-
-```
-POST   /api/orders/:id/accept               Accept order (6h window)
-POST   /api/orders/:id/mark-shipped         Fulfill order
-GET    /api/orders/selling                  View pending/completed orders
-GET    /api/orders/stats                    Seller dashboard stats
-```
-
-### For Buyers:
-
-```
-POST   /api/orders/checkout                 Pay for cart
-POST   /api/orders/:id/confirm-delivery     Verify code & release escrow
-POST   /api/orders/:id/rate                 Rate seller (affects profile_health)
-GET    /api/orders/buying                   View purchase history
-```
-
-### For Admin:
-
-```
-POST   /api/orders/:id/resolve              Manually cancel/complete order
-GET    /api/admin/*                         Dispute & escrow management
-```
-
----
-
-## Key Features
-
-✅ **6-hour seller response window** — Protects buyers from hanging orders  
-✅ **Variable delivery deadlines** — Sellers choose 6h–7d based on item type  
-✅ **Automatic refunds** — Triggered on timeout, no manual intervention  
-✅ **Push + Email notifications** — Keeps both parties in sync  
-✅ **Profile health system** — Poor ratings damage seller credibility  
-✅ **Hostel-aware delivery** — Same hostel = free pickup, different = arranged  
-✅ **Escrow verification codes** — Buyer confirms receipt before payout  
-✅ **Payout via Paystack** — Automatic bank transfers within 24–48h  
-✅ **Edit lock** — Listings locked after 90 minutes to prevent fraud  
-
----
-
-## Next Steps (Future Enhancements)
-
-- [ ] Seller dispute button during delivery window
-- [ ] Admin dashboard for escrow disputes
-- [ ] Seller counter-offer on delivery window
-- [ ] Chat-based delivery photo verification
-- [ ] Cancellation reason analytics
-- [ ] Refund reason tracking for seller profile
-
----
-
-**Document Version:** 1.0  
-**Last Updated:** Current Session  
-**System Status:** Ready for QA testing
+- Never trust a browser-reported payment success; verify the Paystack transaction server-side.
+- Never accept a client-supplied commission or seller share.
+- Never expose Paystack secret keys or seller subaccount codes to the frontend.
+- Never initiate a Paystack Transfer after delivery confirmation.
+- Delivery confirmation completes the **order**, not a payment release.
+- Refunds always reference the original Paystack transaction.
+- The 5-minute delivery option is intended for testing the deadline/refund automation.

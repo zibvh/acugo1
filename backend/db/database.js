@@ -5,7 +5,19 @@ const userSchema = new mongoose.Schema({
   password_hash:   { type: String, required: true },
   full_name:       { type: String, required: true, trim: true },
   role:            { type: String, required: true, enum: ['buyer', 'seller', 'admin'] },
-  account_status:  { type: String, enum: ['active', 'warned', 'suspended'], default: 'active' },
+  account_status:  { type: String, enum: ['active', 'warned', 'suspended', 'deletion_pending', 'deleted'], default: 'active' },
+  deletion_requested_at: { type: Date, default: null },
+  deletion_reason: { type: String, default: '' },
+  deletion_reviewed_at: { type: Date, default: null },
+  deletion_reviewed_by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  deletion_approved_at: { type: Date, default: null },
+  deletion_retention_until: { type: Date, default: null },
+  // Seller onboarding approval. Existing sellers default to approved for backwards compatibility.
+  seller_approval_status: { type: String, enum: ['approved','pending','rejected'], default: 'approved' },
+  seller_approval_reason: { type: String, default: '' },
+  seller_approval_requested_at: { type: Date, default: null },
+  seller_approval_reviewed_at: { type: Date, default: null },
+  seller_approval_reviewed_by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   warn_reason:     { type: String, default: '' },
   suspend_reason:  { type: String, default: '' },
   warned_at:       { type: Date, default: null },
@@ -19,6 +31,8 @@ const userSchema = new mongoose.Schema({
   rating_count:    { type: Number, default: 0 },
   profile_health:   { type: Number, default: 100, min: 0, max: 100 },
   is_verified:     { type: Boolean, default: false },
+  report_count:    { type: Number, default: 0, min: 0 },
+  discoverability_score: { type: Number, default: 100, min: 0, max: 100 },
   listing_credits:  { type: Number, default: 1 },
   successful_sales_count: { type: Number, default: 0, min: 0 },
   commission_tier:  { type: Number, default: 1, min: 1, max: 4 },
@@ -28,7 +42,7 @@ const userSchema = new mongoose.Schema({
   bank_code:        { type: String, default: '' },
   account_number:   { type: String, default: '' },
   account_name:     { type: String, default: '' },
-  payout_recipient_code: { type: String, default: null },
+  paystack_subaccount_code: { type: String, default: null },
   payout_status:    { type: String, default: 'not_configured', enum: ['not_configured','ready','pending','failed'] },
   payout_error:     { type: String, default: '' },
   admin_messages:   { type: [{
@@ -45,10 +59,13 @@ const userSchema = new mongoose.Schema({
   registration_complete: { type: Boolean, default: false },
   // Seller-specific public info for pickup and delivery
   business_name:   { type: String, default: '' },
+  seller_location_type: { type: String, enum: ['hostel','shop',''], default: '' },
   hostel_name:     { type: String, default: '' },
+  level:           { type: String, default: '' },
   room_number:     { type: String, default: '' },
   shop_name:       { type: String, default: '' },
   shop_number:     { type: String, default: '' },
+  shop_address:    { type: String, default: '' },
   delivery_info:   { type: String, default: '' },
   // ID verification docs (stored as Cloudinary URLs, admin reviews)
   id_type:         { type: String, default: '' }, // 'school_id' | 'nin' | 'national_id' | 'drivers_license'
@@ -74,7 +91,7 @@ const listingSchema = new mongoose.Schema({
   category:        { type: String, required: true },
   condition:       { type: String, required: true, enum: ['New','Like New','Good','Fair'] },
   images:          { type: [String], default: [] },
-  delivery_window:  { type: String, default: '1d', enum: ['6h','12h','1d','3d','7d'] },
+  delivery_window:  { type: String, default: '1d', enum: ['5m','6h','12h','1d','3d','7d'] },
   status:          { type: String, default: 'active', enum: ['active','pending','sold','deleted','flagged'] },
   views:           { type: Number, default: 0 },
   saves:           { type: Number, default: 0 },
@@ -169,19 +186,37 @@ const conversationReportSchema = new mongoose.Schema({
 conversationReportSchema.index({ conversation_id: 1 });
 conversationReportSchema.index({ status: 1 });
 
+// Reports submitted directly from a public user profile. Pending reports are
+// reviewed by admins; only reports where an admin finds the target at fault
+// affect seller discoverability.
+const userReportSchema = new mongoose.Schema({
+  reported_user_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  reporter_id:      { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  reason:           { type: String, required: true, trim: true },
+  status:           { type: String, enum: ['pending', 'resolved', 'dismissed'], default: 'pending' },
+  fault_confirmed:  { type: Boolean, default: false },
+  admin_note:       { type: String, default: '' },
+  resolved_at:      { type: Date, default: null },
+  resolved_by:      { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+}, { timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } });
+
+userReportSchema.index({ reported_user_id: 1, status: 1 });
+userReportSchema.index({ reporter_id: 1, reported_user_id: 1, status: 1 });
+
 const orderSchema = new mongoose.Schema({
   listing_id:             { type: mongoose.Schema.Types.ObjectId, ref: 'Listing', required: true },
   buyer_id:               { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   seller_id:              { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   amount:                 { type: Number, required: true },
   status:                 { type: String, default: 'pending', enum: ['pending','paid','confirmed','completing','fulfilled','completed','cancelled','disputed'] },
-  escrow_status:          { type: String, default: 'pending', enum: ['pending','held','released','cancelled','disputed'] },
-  escrow_code:            { type: String, default: null },
-  escrow_code_expires_at: { type: Date, default: null },
+  delivery_code:          { type: String, default: null },
+  delivery_code_expires_at:{ type: Date, default: null },
   platform_fee_percent:   { type: Number, default: 3 },
   platform_fee_amount:    { type: Number, default: 0 },
   seller_payout_amount:   { type: Number, default: 0 },
-  released_at:            { type: Date, default: null },
+  processing_fee_amount:  { type: Number, default: 0 },
+  seller_processing_fee_share: { type: Number, default: 0 },
+  completed_at:           { type: Date, default: null },
   delivered_at:           { type: Date, default: null },
   meetup_location:        { type: String, default: null },
   meetup_time:            { type: String, default: null },
@@ -204,9 +239,15 @@ const orderSchema = new mongoose.Schema({
   delivery_address:       { type: mongoose.Schema.Types.Mixed, default: null }, // { full_name, phone, address, campus, note }
   delivery_fee:           { type: Number, default: 0 },
   payment_method:         { type: String, enum: ['card'], default: 'card' },
-  payment_status:         { type: String, enum: ['pending', 'paid', 'failed'], default: 'pending' },
+  payment_status:         { type: String, enum: ['pending', 'paid', 'failed', 'refunded'], default: 'pending' },
   payment_reference:      { type: String, default: null },
-  payout_status:          { type: String, default: 'pending', enum: ['pending','queued','sent','failed','refunded'] },
+  refund_status:          { type: String, enum: ['not_required', 'pending', 'processing', 'needs-attention', 'processed', 'failed'], default: 'not_required' },
+  refund_amount:          { type: Number, default: 0 },
+  refund_reference:       { type: String, default: null },
+  refund_error:           { type: String, default: '' },
+  refund_initiated_at:    { type: Date, default: null },
+  refund_processed_at:    { type: Date, default: null },
+  payout_status:          { type: String, default: 'pending', enum: ['pending','split','refunded','failed'] },
   payout_reference:       { type: String, default: null },
   payout_error:           { type: String, default: '' },
   dispute_reason:         { type: String, default: '' },
@@ -221,6 +262,38 @@ orderSchema.index({ checkout_group: 1 });
 // Records each "send to selected users" action from the admin panel, for
 // audit/history purposes. The actual delivery to each user lives in that
 // user's own `admin_messages` array (see userSchema above).
+const adminActionSchema = new mongoose.Schema({
+  admin_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  admin_name: { type: String, default: '' },
+  action: { type: String, required: true },
+  target_user_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  target_user_name: { type: String, default: '' },
+  target_user_email: { type: String, default: '' },
+  reason: { type: String, default: '' },
+  metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
+}, { timestamps: { createdAt: 'created_at', updatedAt: false } });
+
+
+const userActivitySchema = new mongoose.Schema({
+  user_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  action: { type: String, required: true },
+  method: { type: String, default: '' },
+  path: { type: String, default: '' },
+  status_code: { type: Number, default: null },
+  metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
+}, { timestamps: { createdAt: 'created_at', updatedAt: false } });
+userActivitySchema.index({ user_id: 1, created_at: -1 });
+
+const checkoutIntentSchema = new mongoose.Schema({
+  reference: { type: String, required: true, unique: true, index: true },
+  buyer_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  expected_total_kobo: { type: Number, required: true },
+  delivery_address: { type: mongoose.Schema.Types.Mixed, default: null },
+  items: { type: [mongoose.Schema.Types.Mixed], required: true },
+  expires_at: { type: Date, required: true },
+  used_at: { type: Date, default: null },
+}, { timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } });
+
 const broadcastSchema = new mongoose.Schema({
   title:            { type: String, default: '' },
   content:          { type: String, required: true },
@@ -241,6 +314,7 @@ const Message            = mongoose.model('Message',            messageSchema);
 const ConversationReport = mongoose.model('ConversationReport', conversationReportSchema);
 const Order              = mongoose.model('Order',              orderSchema);
 const Broadcast          = mongoose.model('Broadcast',          broadcastSchema);
+const CheckoutIntent     = mongoose.model('CheckoutIntent',     checkoutIntentSchema);
 
 const SELLER_COMMISSION_TIERS = [
   { level: 1, threshold: 0, commission_percent: 7.0, label: 'Starter', discount_cap: 0 },
@@ -289,6 +363,10 @@ async function connectDb() {
   console.log('  MongoDB connected:', mongoose.connection.host);
 }
 
+const AdminAction = mongoose.model('AdminAction', adminActionSchema);
+const UserActivity = mongoose.model('UserActivity', userActivitySchema);
+const UserReport = mongoose.model('UserReport', userReportSchema);
+
 module.exports = {
   connectDb,
   User,
@@ -300,8 +378,12 @@ module.exports = {
   Conversation,
   Message,
   ConversationReport,
+  UserReport,
   Order,
   Broadcast,
+  CheckoutIntent,
+  AdminAction,
+  UserActivity,
   SELLER_COMMISSION_TIERS,
   getSellerCommissionInfo,
 };
